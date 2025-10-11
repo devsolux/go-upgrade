@@ -4,42 +4,44 @@
 [![License](https://img.shields.io/github/license/devsolux/go-upgrade)](/LICENSE)
 [![Release](https://img.shields.io/github/v/release/devsolux/go-upgrade.svg)](https://github.com/devsolux/go-upgrade/releases/latest)
 
-> Update outdated Go dependencies interactively
+> Update outdated Go module dependencies interactively.
 
-Pre-compiled binaries for Windows, OS X and Linux are available in
-the [releases page](https://github.com/devsolux/go-upgrade/releases).
+go-upgrade scans a Go module, shows available upgrades, and lets you apply updates interactively. It preserves
+color-coded output to indicate update types and can run non-interactively for CI or scripted workflows.
 
-Alternatively, with the Go toolchain, goto Usage
+Downloads
 
-## Usage
+- Prebuilt binaries for Windows, macOS and Linux are available on the releases page:
+  https://github.com/devsolux/go-upgrade/releases
 
-In a Go project which uses modules, you can now run
+Install (with Go)
 
-```
+- With the Go toolchain and modules enabled:
+
+```bash
 go install github.com/devsolux/go-upgrade@latest
-go-upgrade
+go-upgrade --help
 ```
 
-To see what upgrades are available without any interactivity, use the `--list` flag:
+Quick check (no interactivity)
 
-```
+- To list available upgrades without entering the interactive UI:
+
+```bash
 go-upgrade --list
 ```
 
-### Global options
+Color legend
 
-This will display all available module upgrades using the same color coding as the interactive mode, making it perfect
-for CI/CD pipelines or when you just want to check what's available.
+- yellow — minor update
+- green — patch update
+- red — prerelease update
 
-Colors in module names help identify the update type:
+Global options
 
-* yellow for a minor update
-* green for a patch update
-* red for a prerelease update
+- Use these flags to control behavior (suitable for CI or local use):
 
-Additional options can be specified via the CLI global options:
-
-``` 
+```text
 GLOBAL OPTIONS:
    --pagesize value, -p value  Specify page size (default: 10)
    --force, -f                 Force update all modules in non-interactive mode (default: false)
@@ -47,11 +49,30 @@ GLOBAL OPTIONS:
    --verbose, -v               Verbose mode (default: false)
    --hook value                Hook to execute for each updated module
    --ignore value, -i value    Ignore modules matching the given regular expression
-   --help, -h                  show help (default: false)
-   --version                   print the version (default: false)
+   --help, -h                  Show help (default: false)
+   --version                   Print the version (default: false)
 ```
 
-## Helpful
+Notes
+
+- Use --force for automated updates in CI.
+- Use --ignore to skip modules that should not be upgraded.
+- Hooks allow custom scripts to run for each updated module.
+
+## Helpful (macOS)
+
+### BINARY
+
+```bash
+curl -L -o go-upgrade_0.1.0_darwin_arm64.tar.gz https://github.com/devsolux/go-upgrade/releases/download/v0.1.0/go-upgrade_0.1.0_darwin_arm64.tar.gz
+tar -xzf go-upgrade_0.1.0_darwin_arm64.tar.gz
+cd go-upgrade_0.1.0_darwin_arm64
+sudo mv go-upgrade /usr/local/bin/go-upgrade
+chmod +x /usr/local/bin/go-upgrade
+
+which go-upgrade
+go-upgrade --help
+```
 
 ### GOPATH
 
@@ -85,3 +106,7 @@ ls -1 "$(go env GOPATH)/bin" | sed -n '1,10p'
 which go-upgrade
 $(go env GOPATH)/bin/go-upgrade --list
 ```
+
+## License
+
+This project is licensed under the terms described in the [LICENSE](LICENSE) file.
