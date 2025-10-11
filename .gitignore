@@ -1,0 +1,9 @@
+*.swp
+go-upgrade
+
+bin/
+dist/
+.idea/
+.direnv/
+vendor
+.DS_Store
