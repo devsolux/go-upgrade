@@ -30,10 +30,8 @@ jobs:
         include:
           - os: ubuntu-latest
             label: Linux
-          - os: macos-latest      # Apple Silicon (arm64)
-            label: macOS (ARM64)
-          - os: macos-12          # Intel (x86_64) compatibility runner
-            label: macOS (Intel)
+          - os: macos-latest
+            label: macOS
     steps:
       - uses: actions/checkout@v5
       - name: Set up Go
