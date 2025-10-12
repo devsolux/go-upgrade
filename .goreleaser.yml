@@ -13,8 +13,8 @@ builds:
       - darwin
       - windows
     goarch:
-      - arm64     # Apple Silicon / aarch64
-      - amd64     # Intel/x86_64
+      - arm64
+      - amd64
     flags:
       - -trimpath
     ldflags:
