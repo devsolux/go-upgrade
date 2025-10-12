@@ -73,9 +73,9 @@ upgrade-toolchain:
 
 tools: ## Install helper tools needed by some targets
 	@echo "Installing Go-based tools..."
-	@go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+	@go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 	@go install golang.org/x/vuln/cmd/govulncheck@latest
-	@go install github.com/goreleaser/goreleaser@latest
+	@go install github.com/goreleaser/goreleaser/v2@latest
 	@echo "Note: jq is not a Go tool. Install via your package manager (e.g., brew install jq, apt-get install jq)."
 
 # Tool checks (fail with a helpful message if missing)
