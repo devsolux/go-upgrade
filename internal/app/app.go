@@ -1,7 +1,11 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	stdlog "log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,33 +13,46 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlecAivazis/survey/v2"
-	term "github.com/AlecAivazis/survey/v2/terminal"
 	"github.com/Masterminds/semver/v3"
-	"github.com/apex/log"
 	"github.com/briandowns/spinner"
-	"github.com/fatih/color"
-	"github.com/urfave/cli/v2"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/term"
 
 	"github.com/devsolux/go-upgrade/internal/module"
+	"github.com/devsolux/go-upgrade/internal/ui"
 )
 
-func max(x, y int) int {
-	if x > y {
-		return x
+const defaultPageSize = 10
+
+type CommandRunner interface {
+	Output(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
+	CombinedOutput(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
+}
+
+type SelectorFunc func(context.Context, []module.Module, int, io.Reader, io.Writer) ([]module.Module, error)
+
+type TerminalChecker func(io.Reader, io.Writer) bool
+
+type Logger struct {
+	verbose bool
+	logger  *stdlog.Logger
+}
+
+func NewLogger(verbose bool, out io.Writer) *Logger {
+	if out == nil {
+		out = io.Discard
 	}
-	return y
+	return &Logger{
+		verbose: verbose,
+		logger:  stdlog.New(out, "", stdlog.LstdFlags),
+	}
 }
 
-// MultiSelect that doesn't show the answer
-// It just reset the prompt and the answers are shown afterwards
-type MultiSelect struct {
-	survey.MultiSelect
-}
-
-func (m *MultiSelect) Cleanup(config *survey.PromptConfig, val interface{}) error {
-	return m.Render("", nil)
+func (l *Logger) Debugf(format string, args ...any) {
+	if l == nil || !l.verbose {
+		return
+	}
+	l.logger.Printf(format, args...)
 }
 
 type AppEnv struct {
@@ -44,40 +61,43 @@ type AppEnv struct {
 	List     bool
 	PageSize int
 	Hook     string
-	Ignore   cli.StringSlice
+	Ignore   []string
+
+	In     io.Reader
+	Out    io.Writer
+	ErrOut io.Writer
+
+	Runner        CommandRunner
+	Selector      SelectorFunc
+	TerminalCheck TerminalChecker
+	Logger        *Logger
 }
 
-func (app *AppEnv) Run() error {
-	if app.Verbose {
-		log.SetLevel(log.DebugLevel)
-	}
-	var paths []string
-	gw, err := exec.Command("go", "env", "GOWORK").Output()
+type execRunner struct{}
+
+func (execRunner) Output(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = env
+	return cmd.Output()
+}
+
+func (execRunner) CombinedOutput(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = env
+	return cmd.CombinedOutput()
+}
+
+func (app *AppEnv) Run(ctx context.Context) error {
+	app.setDefaults()
+
+	ignorePatterns, err := compileIgnorePatterns(app.Ignore)
 	if err != nil {
 		return err
 	}
-	gowork := strings.TrimSpace(string(gw))
-	if gowork == "" || gowork == "off" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		paths = append(paths, cwd)
-	} else {
-		log.WithField("gowork", gowork).Info("Workspace mode")
-		content, err := os.ReadFile(gowork)
-		if err != nil {
-			return err
-		}
-		work, err := modfile.ParseWork("go.work", content, nil)
-		if err != nil {
-			return err
-		}
-		for _, use := range work.Use {
-			if use != nil {
-				paths = append(paths, use.Path)
-			}
-		}
+
+	paths, gowork, err := app.modulePaths(ctx)
+	if err != nil {
+		return err
 	}
 
 	for _, path := range paths {
@@ -85,58 +105,141 @@ func (app *AppEnv) Run() error {
 		if err != nil {
 			return err
 		}
+
 		dir := path
 		if !filepath.IsAbs(path) {
 			dir = filepath.Join(filepath.Dir(gowork), path)
 		}
-		log.WithField("dir", dir).Info("Using directory")
+
+		app.Logger.Debugf("using directory dir=%s", dir)
 		if err := os.Chdir(dir); err != nil {
 			return err
 		}
-		modules, err := discoverModules(app.Ignore.Value())
-		if err != nil {
-			return err
+
+		runErr := app.runCurrentModule(ctx, ignorePatterns)
+		restoreErr := os.Chdir(cwd)
+		if runErr != nil {
+			return runErr
 		}
-		supported, err := toolsSupported()
-		if err != nil {
-			return err
-		}
-		log.WithFields(log.Fields{
-			"supported": supported,
-		}).Debug("Tool support")
-		if supported {
-			toolModules, err := discoverTools(app.Ignore.Value())
-			if err != nil {
-				return err
-			}
-			modules = append(modules, toolModules...)
-		}
-		if len(modules) > 0 {
-			if app.List {
-				listModules(modules)
-			} else if app.Force {
-				log.Debug("Update all modules in non-interactive mode...")
-				update(modules, app.Hook)
-			} else {
-				modules = choose(modules, app.PageSize)
-				update(modules, app.Hook)
-			}
-		} else {
-			fmt.Println("All modules are up to date")
-		}
-		if err := os.Chdir(cwd); err != nil {
-			return err
+		if restoreErr != nil {
+			return restoreErr
 		}
 	}
+
 	return nil
 }
 
-func discoverModules(ignoreNames []string) ([]module.Module, error) {
-	s := spinner.New(spinner.CharSets[14], 100*time.Millisecond)
-	if err := s.Color("yellow"); err != nil {
+func (app *AppEnv) setDefaults() {
+	if app.PageSize == 0 {
+		app.PageSize = defaultPageSize
+	}
+	if app.In == nil {
+		app.In = os.Stdin
+	}
+	if app.Out == nil {
+		app.Out = os.Stdout
+	}
+	if app.ErrOut == nil {
+		app.ErrOut = os.Stderr
+	}
+	if app.Runner == nil {
+		app.Runner = execRunner{}
+	}
+	if app.Selector == nil {
+		app.Selector = ui.SelectUpdates
+	}
+	if app.TerminalCheck == nil {
+		app.TerminalCheck = isInteractiveTerminal
+	}
+	if app.Logger == nil {
+		app.Logger = NewLogger(app.Verbose, app.ErrOut)
+	}
+}
+
+func (app *AppEnv) modulePaths(ctx context.Context) ([]string, string, error) {
+	gw, err := app.Runner.Output(ctx, nil, "go", "env", "GOWORK")
+	if err != nil {
+		return nil, "", err
+	}
+
+	gowork := strings.TrimSpace(string(gw))
+	if gowork == "" || gowork == "off" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, "", err
+		}
+		return []string{cwd}, gowork, nil
+	}
+
+	app.Logger.Debugf("workspace mode gowork=%s", gowork)
+	content, err := os.ReadFile(gowork)
+	if err != nil {
+		return nil, "", err
+	}
+	work, err := modfile.ParseWork("go.work", content, nil)
+	if err != nil {
+		return nil, "", err
+	}
+
+	paths := make([]string, 0, len(work.Use))
+	for _, use := range work.Use {
+		if use != nil {
+			paths = append(paths, use.Path)
+		}
+	}
+	return paths, gowork, nil
+}
+
+func (app *AppEnv) runCurrentModule(ctx context.Context, ignorePatterns []*regexp.Regexp) error {
+	modules, err := app.discoverModules(ctx, ignorePatterns)
+	if err != nil {
+		return err
+	}
+
+	supported, err := app.toolsSupported(ctx)
+	if err != nil {
+		return err
+	}
+	app.Logger.Debugf("tool support supported=%t", supported)
+	if supported {
+		toolModules, err := app.discoverTools(ctx, ignorePatterns)
+		if err != nil {
+			return err
+		}
+		modules = append(modules, toolModules...)
+	}
+
+	if len(modules) == 0 {
+		_, err := fmt.Fprintln(app.Out, "All modules are up to date")
+		return err
+	}
+
+	switch {
+	case app.List:
+		return listModules(app.Out, modules)
+	case app.Force:
+		app.Logger.Debugf("updating all modules in non-interactive mode")
+		return app.update(ctx, modules)
+	default:
+		if !app.TerminalCheck(app.In, app.Out) {
+			return errors.New("interactive selection requires a terminal; use --list or --force for non-interactive runs")
+		}
+		selected, err := app.Selector(ctx, modules, app.PageSize, app.In, app.Out)
+		if errors.Is(err, ui.ErrCanceled) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return app.update(ctx, selected)
+	}
+}
+
+func (app *AppEnv) discoverModules(ctx context.Context, ignorePatterns []*regexp.Regexp) ([]module.Module, error) {
+	s, err := newSpinner(app.ErrOut, " Discovering modules...")
+	if err != nil {
 		return nil, err
 	}
-	s.Suffix = " Discovering modules..."
 	s.Start()
 
 	args := []string{
@@ -149,16 +252,8 @@ func discoverModules(ignoreNames []string) ([]module.Module, error) {
 		"all",
 	}
 
-	cmd := exec.Command("go", args...)
-	// Disable Go workspace mode, otherwise this can cause trouble
-	// See issue https://github.com/devsolux/go-upgrade/issues/35
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	list, err := cmd.Output()
-	s.Stop()
-
-	// Clear line
-	fmt.Printf("\r%s\r", strings.Repeat(" ", len(s.Suffix)+1))
-
+	list, err := app.Runner.Output(ctx, goWorkOffEnv(), "go", args...)
+	stopSpinner(app.ErrOut, s)
 	if err != nil {
 		return nil, fmt.Errorf("error running go command to discover modules: %w", err)
 	}
@@ -167,46 +262,43 @@ func discoverModules(ignoreNames []string) ([]module.Module, error) {
 	modules := []module.Module{}
 	re := regexp.MustCompile(`'(.+): (.+) -> (.+)'`)
 	for _, x := range split {
-		if x != "''" && x != "" {
-			matched := re.FindStringSubmatch(x)
-			if len(matched) < 4 {
-				return nil, fmt.Errorf("couldn't parse module %s", x)
-			}
-			name, from, to := matched[1], matched[2], matched[3]
-			log.WithFields(log.Fields{
-				"name": name,
-				"from": from,
-				"to":   to,
-			}).Debug("Found module")
-			if shouldIgnore(name, from, to, ignoreNames) {
-				continue
-			}
-			fromversion, err := semver.NewVersion(from)
-			if err != nil {
-				return nil, err
-			}
-			toversion, err := semver.NewVersion(to)
-			if err != nil {
-				return nil, err
-			}
-			d := module.Module{
-				Name: name,
-				From: fromversion,
-				To:   toversion,
-			}
-			modules = append(modules, d)
+		if x == "''" || x == "" {
+			continue
 		}
+
+		matched := re.FindStringSubmatch(x)
+		if len(matched) < 4 {
+			return nil, fmt.Errorf("couldn't parse module %s", x)
+		}
+		name, from, to := matched[1], matched[2], matched[3]
+		app.Logger.Debugf("found module name=%s from=%s to=%s", name, from, to)
+		if shouldIgnore(name, from, to, ignorePatterns) {
+			app.Logger.Debugf("ignored module name=%s from=%s to=%s", name, from, to)
+			continue
+		}
+
+		fromVersion, err := semver.NewVersion(from)
+		if err != nil {
+			return nil, err
+		}
+		toVersion, err := semver.NewVersion(to)
+		if err != nil {
+			return nil, err
+		}
+		modules = append(modules, module.Module{
+			Name: name,
+			From: fromVersion,
+			To:   toVersion,
+		})
 	}
 	return modules, nil
 }
 
-func discoverTools(ignoreNames []string) ([]module.Module, error) {
-
-	s := spinner.New(spinner.CharSets[14], 100*time.Millisecond)
-	if err := s.Color("yellow"); err != nil {
+func (app *AppEnv) discoverTools(ctx context.Context, ignorePatterns []*regexp.Regexp) ([]module.Module, error) {
+	s, err := newSpinner(app.ErrOut, " Discovering tool modules...")
+	if err != nil {
 		return nil, err
 	}
-	s.Suffix = " Discovering tool modules..."
 	s.Start()
 
 	toolsArgs := []string{
@@ -215,21 +307,14 @@ func discoverTools(ignoreNames []string) ([]module.Module, error) {
 		"{{if .Module}}{{.Module.Path}} {{.Module.Version}}{{end}}",
 		"tool",
 	}
-	cmd := exec.Command("go", toolsArgs...)
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	toolsOutput, err := cmd.Output()
-
-	s.Stop()
-	fmt.Printf("\r%s\r", strings.Repeat(" ", len(s.Suffix)+1))
+	toolsOutput, err := app.Runner.Output(ctx, goWorkOffEnv(), "go", toolsArgs...)
+	stopSpinner(app.ErrOut, s)
 
 	if err != nil {
-		if strings.Contains(err.Error(), "matched no packages") {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && strings.Contains(string(exitErr.Stderr), "matched no packages") {
 			return []module.Module{}, nil
 		}
-		log.WithFields(log.Fields{
-			"error": err,
-			"args":  cmd.Args,
-		}).Error("error listing tools")
 		return nil, fmt.Errorf("error listing tools: %w", err)
 	}
 
@@ -242,14 +327,13 @@ func discoverTools(ignoreNames []string) ([]module.Module, error) {
 
 		parts := strings.Fields(tool)
 		if len(parts) == 1 {
-			continue // local tool
+			continue
 		}
 		if len(parts) != 2 {
 			return nil, fmt.Errorf("invalid tool format: %s", tool)
 		}
 		toolPath, currentVersion := parts[0], parts[1]
 
-		// Check for updates
 		updateArgs := []string{
 			"list",
 			"-m",
@@ -258,41 +342,42 @@ func discoverTools(ignoreNames []string) ([]module.Module, error) {
 			"-u",
 			toolPath,
 		}
-		updateCmd := exec.Command("go", updateArgs...)
-		updateCmd.Env = append(os.Environ(), "GOWORK=off")
-		if updateOutput, err := updateCmd.Output(); err == nil {
-			newVersion := strings.TrimSpace(string(updateOutput))
-			if newVersion != "" && newVersion != currentVersion {
-				fromVersion, err := semver.NewVersion(currentVersion)
-				if err != nil {
-					return nil, fmt.Errorf("invalid tool version: %s -> %s: %w", toolPath, currentVersion, err)
-				}
-				toVersion, err := semver.NewVersion(newVersion)
-				if err != nil {
-					return nil, fmt.Errorf("invalid tool update version: %s -> %s: %w", toolPath, newVersion, err)
-				}
-				log.WithFields(log.Fields{
-					"tool": toolPath,
-					"from": currentVersion,
-					"to":   newVersion,
-				}).Debug("Found tool module update available")
-				if shouldIgnore(toolPath, currentVersion, newVersion, ignoreNames) {
-					continue
-				}
-				modules = append(modules, module.Module{
-					Name: toolPath,
-					From: fromVersion,
-					To:   toVersion,
-				})
-			}
+		updateOutput, err := app.Runner.Output(ctx, goWorkOffEnv(), "go", updateArgs...)
+		if err != nil {
+			app.Logger.Debugf("tool update check failed tool=%s error=%v", toolPath, err)
+			continue
 		}
+
+		newVersion := strings.TrimSpace(string(updateOutput))
+		if newVersion == "" || newVersion == currentVersion {
+			continue
+		}
+
+		fromVersion, err := semver.NewVersion(currentVersion)
+		if err != nil {
+			return nil, fmt.Errorf("invalid tool version: %s -> %s: %w", toolPath, currentVersion, err)
+		}
+		toVersion, err := semver.NewVersion(newVersion)
+		if err != nil {
+			return nil, fmt.Errorf("invalid tool update version: %s -> %s: %w", toolPath, newVersion, err)
+		}
+		app.Logger.Debugf("found tool module update tool=%s from=%s to=%s", toolPath, currentVersion, newVersion)
+		if shouldIgnore(toolPath, currentVersion, newVersion, ignorePatterns) {
+			app.Logger.Debugf("ignored tool module tool=%s from=%s to=%s", toolPath, currentVersion, newVersion)
+			continue
+		}
+		modules = append(modules, module.Module{
+			Name: toolPath,
+			From: fromVersion,
+			To:   toVersion,
+		})
 	}
 
 	return modules, nil
 }
 
-func toolsSupported() (bool, error) {
-	gv, err := exec.Command("go", "version").Output()
+func (app *AppEnv) toolsSupported(ctx context.Context) (bool, error) {
+	gv, err := app.Runner.Output(ctx, nil, "go", "version")
 	if err != nil {
 		return false, err
 	}
@@ -304,36 +389,36 @@ func toolsSupported() (bool, error) {
 		return false, fmt.Errorf("couldn't parse go version %s", version)
 	}
 
-	goversion, err := semver.NewVersion(matched[1])
+	goVersion, err := semver.NewVersion(matched[1])
 	if err != nil {
 		return false, err
 	}
-	log.WithFields(log.Fields{
-		"major": goversion.Major(),
-		"minor": goversion.Minor(),
-	}).Debug("Go version")
-	if goversion.Major() > 1 || (goversion.Major() == 1 && goversion.Minor() >= 24) {
-		return true, nil
-	}
-	return false, nil
+	app.Logger.Debugf("go version major=%d minor=%d", goVersion.Major(), goVersion.Minor())
+	return goVersion.Major() > 1 || (goVersion.Major() == 1 && goVersion.Minor() >= 24), nil
 }
 
-func shouldIgnore(name, from, to string, ignoreNames []string) bool {
-	for _, ig := range ignoreNames {
-		if strings.Contains(name, ig) {
-			c := color.New(color.FgYellow).SprintFunc()
-			log.WithFields(log.Fields{
-				"name": name,
-				"from": from,
-				"to":   to,
-			}).Debug(c("Ignore module"))
+func compileIgnorePatterns(ignoreNames []string) ([]*regexp.Regexp, error) {
+	patterns := make([]*regexp.Regexp, 0, len(ignoreNames))
+	for _, pattern := range ignoreNames {
+		compiled, err := regexp.Compile(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ignore regular expression %q: %w", pattern, err)
+		}
+		patterns = append(patterns, compiled)
+	}
+	return patterns, nil
+}
+
+func shouldIgnore(name, _, _ string, ignorePatterns []*regexp.Regexp) bool {
+	for _, pattern := range ignorePatterns {
+		if pattern.MatchString(name) {
 			return true
 		}
 	}
 	return false
 }
 
-func listModules(modules []module.Module) {
+func listModules(out io.Writer, modules []module.Module) error {
 	maxName := 0
 	maxFrom := 0
 	for _, x := range modules {
@@ -342,85 +427,74 @@ func listModules(modules []module.Module) {
 	}
 	for _, x := range modules {
 		from := x.FormatFrom(maxFrom)
-		_, err := fmt.Fprintf(color.Output, "%s %s -> %s\n", x.FormatName(maxName), from, x.FormatTo())
-		if err != nil {
-			log.WithFields(log.Fields{
-				"error": err,
-				"name":  x.Name,
-			}).Error("Error while listing module")
+		if _, err := fmt.Fprintf(out, "%s %s -> %s\n", x.FormatName(maxName), from, x.FormatTo()); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
-func choose(modules []module.Module, pageSize int) []module.Module {
-	maxName := 0
-	maxFrom := 0
+func (app *AppEnv) update(ctx context.Context, modules []module.Module) error {
 	for _, x := range modules {
-		maxName = max(maxName, len(x.Name))
-		maxFrom = max(maxFrom, len(x.From.String()))
-	}
-	options := []string{}
-	for _, x := range modules {
-		from := x.FormatFrom(maxFrom)
-		option := fmt.Sprintf("%s %s -> %s", x.FormatName(maxName), from, x.FormatTo())
-		options = append(options, option)
-	}
-	prompt := &MultiSelect{
-		survey.MultiSelect{
-			Message:  "Choose which modules to update",
-			Options:  options,
-			PageSize: pageSize,
-		},
-	}
-	choice := []int{}
-	err := survey.AskOne(prompt, &choice)
-	if err == term.InterruptErr {
-		log.Info("Bye")
-		os.Exit(0)
-	} else if err != nil {
-		log.WithError(err).Error("Choose failed")
-		os.Exit(1)
-	}
-	updates := []module.Module{}
-	for _, x := range choice {
-		updates = append(updates, modules[x])
-	}
-	return updates
-}
+		if _, err := fmt.Fprintf(app.Out, "Updating %s to version %s...\n", x.FormatName(len(x.Name)), x.FormatTo()); err != nil {
+			return err
+		}
+		out, err := app.Runner.CombinedOutput(ctx, nil, "go", "get", "-d", x.Name)
+		if err != nil {
+			return fmt.Errorf("error updating module %s: %w: %s", x.Name, err, strings.TrimSpace(string(out)))
+		}
+		if app.Hook == "" {
+			continue
+		}
 
-func update(modules []module.Module, hook string) {
-	for _, x := range modules {
-		_, err := fmt.Fprintf(color.Output, "Updating %s to version %s...\n", x.FormatName(len(x.Name)), x.FormatTo())
+		out, err = app.Runner.CombinedOutput(ctx, nil, app.Hook, x.Name, x.From.String(), x.To.String())
 		if err != nil {
-			log.WithFields(log.Fields{
-				"error": err,
-				"name":  x.Name,
-			}).Error("Error while updating module")
+			return fmt.Errorf("error executing hook %q for module %s: %w: %s", app.Hook, x.Name, err, strings.TrimSpace(string(out)))
 		}
-		out, err := exec.Command("go", "get", "-d", x.Name).CombinedOutput()
-		if err != nil {
-			log.WithFields(log.Fields{
-				"error": err,
-				"name":  x.Name,
-				"out":   string(out),
-			}).Error("Error while updating module")
-		}
-		if hook != "" {
-			out, err := exec.Command(
-				hook,
-				x.Name,
-				x.From.String(),
-				x.To.String(),
-			).CombinedOutput()
-			if err != nil {
-				log.WithFields(log.Fields{
-					"error": err,
-					"hook":  hook,
-					"out":   string(out),
-				}).Error("Error while executing hook")
-				os.Exit(1)
+		if len(out) > 0 {
+			if _, err := app.ErrOut.Write(out); err != nil {
+				return err
 			}
-			log.Info(string(out))
 		}
 	}
+	return nil
+}
+
+func newSpinner(out io.Writer, suffix string) (*spinner.Spinner, error) {
+	options := []spinner.Option{spinner.WithWriter(io.Discard)}
+	if file, ok := out.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		options = []spinner.Option{spinner.WithWriterFile(file)}
+	}
+	s := spinner.New(spinner.CharSets[14], 100*time.Millisecond, options...)
+	if err := s.Color("yellow"); err != nil {
+		return nil, err
+	}
+	s.Suffix = suffix
+	return s, nil
+}
+
+func stopSpinner(out io.Writer, s *spinner.Spinner) {
+	s.Stop()
+	file, ok := out.(*os.File)
+	if !ok || !term.IsTerminal(int(file.Fd())) {
+		return
+	}
+	fmt.Fprintf(out, "\r%s\r", strings.Repeat(" ", len(s.Suffix)+1))
+}
+
+func goWorkOffEnv() []string {
+	return append(os.Environ(), "GOWORK=off")
+}
+
+func isInteractiveTerminal(in io.Reader, out io.Writer) bool {
+	inFile, inOK := in.(interface{ Fd() uintptr })
+	outFile, outOK := out.(interface{ Fd() uintptr })
+	return inOK && outOK && term.IsTerminal(int(inFile.Fd())) && term.IsTerminal(int(outFile.Fd()))
+}
+
+func max(x, y int) int {
+	if x > y {
+		return x
+	}
+	return y
 }

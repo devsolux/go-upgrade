@@ -23,17 +23,7 @@ type Module struct {
 }
 
 func (mod *Module) FormatName(length int) string {
-	c := color.New(color.FgWhite).SprintFunc()
-	from := mod.From
-	to := mod.To
-	if from.Major() == 0 {
-		c = color.New(color.FgRed).SprintFunc()
-	} else if from.Minor() < to.Minor() {
-		c = color.New(color.FgYellow).SprintFunc()
-	} else if from.Patch() < to.Patch() {
-		c = color.New(color.FgGreen).SprintFunc()
-	}
-	return c(padRight(mod.Name, length))
+	return mod.updateColor().SprintFunc()(padRight(mod.Name, length))
 }
 
 func (mod *Module) FormatFrom(length int) string {
@@ -43,6 +33,8 @@ func (mod *Module) FormatFrom(length int) string {
 
 func (mod *Module) FormatTo() string {
 	green := color.New(color.FgGreen).SprintFunc()
+	yellow := color.New(color.FgYellow).SprintFunc()
+	red := color.New(color.FgRed).SprintFunc()
 	var buf bytes.Buffer
 	from := mod.From
 	to := mod.To
@@ -51,10 +43,10 @@ func (mod *Module) FormatTo() string {
 	if from.Minor() == to.Minor() {
 		fmt.Fprintf(&buf, "%d.", to.Minor())
 	} else {
-		fmt.Fprintf(&buf, "%s%s", green(to.Minor()), green("."))
+		fmt.Fprintf(&buf, "%s%s", yellow(to.Minor()), yellow("."))
 		same = false
 	}
-	if from.Patch() == to.Patch() && same {
+	if from.Patch() == to.Patch() || !same {
 		fmt.Fprintf(&buf, "%d", to.Patch())
 	} else {
 		fmt.Fprintf(&buf, "%s", green(to.Patch()))
@@ -64,11 +56,26 @@ func (mod *Module) FormatTo() string {
 		if from.Prerelease() == to.Prerelease() && same {
 			fmt.Fprintf(&buf, "-%s", to.Prerelease())
 		} else {
-			fmt.Fprintf(&buf, "-%s", green(to.Prerelease()))
+			fmt.Fprintf(&buf, "-%s", red(to.Prerelease()))
 		}
 	}
 	if to.Metadata() != "" {
 		fmt.Fprintf(&buf, "%s%s", green("+"), green(to.Metadata()))
 	}
 	return buf.String()
+}
+
+func (mod *Module) updateColor() *color.Color {
+	from := mod.From
+	to := mod.To
+	switch {
+	case to.Prerelease() != "":
+		return color.New(color.FgRed)
+	case from.Minor() < to.Minor():
+		return color.New(color.FgYellow)
+	case from.Patch() < to.Patch():
+		return color.New(color.FgGreen)
+	default:
+		return color.New(color.FgWhite)
+	}
 }

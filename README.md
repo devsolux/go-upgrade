@@ -58,6 +58,7 @@ Notes
 - Use --force for automated updates in CI.
 - Use --ignore to skip modules that should not be upgraded.
 - Hooks allow custom scripts to run for each updated module.
+- Interactive selection keys: up/down or k/j to move, space to toggle, a to toggle all, enter to confirm, q or esc to cancel.
 
 ## Helpful (macOS)
 
