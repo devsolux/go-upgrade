@@ -65,9 +65,9 @@ Notes
 ### BINARY
 
 ```bash
-curl -L -o go-upgrade_0.1.0_darwin_arm64.tar.gz https://github.com/devsolux/go-upgrade/releases/download/v0.1.0/go-upgrade_0.1.0_darwin_arm64.tar.gz
-tar -xzf go-upgrade_0.1.0_darwin_arm64.tar.gz
-cd go-upgrade_0.1.0_darwin_arm64
+curl -L -o go-upgrade_1.0.0_darwin_arm64.tar.gz https://github.com/devsolux/go-upgrade/releases/download/v1.0.0/go-upgrade_1.0.0_darwin_arm64.tar.gz
+tar -xzf go-upgrade_1.0.0_darwin_arm64.tar.gz
+cd go-upgrade_1.0.0_darwin_arm64
 sudo mv go-upgrade /usr/local/bin/go-upgrade
 chmod +x /usr/local/bin/go-upgrade
 
