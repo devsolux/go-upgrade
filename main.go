@@ -14,7 +14,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/devsolux/go-upgrade/internal/app"
+	"github.com/devsolux/go-upgrade/v2/internal/app"
 )
 
 var (

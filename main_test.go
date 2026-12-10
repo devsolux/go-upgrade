@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/devsolux/go-upgrade/internal/app"
+	"github.com/devsolux/go-upgrade/v2/internal/app"
 )
 
 func TestCommandParsesDocumentedFlags(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/Masterminds/semver/v3"
 
-	"github.com/devsolux/go-upgrade/internal/module"
+	"github.com/devsolux/go-upgrade/v2/internal/module"
 )
 
 func TestSelectorModelToggleAndConfirm(t *testing.T) {

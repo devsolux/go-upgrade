@@ -20,8 +20,8 @@ import (
 	"golang.org/x/mod/modfile"
 	"golang.org/x/term"
 
-	"github.com/devsolux/go-upgrade/internal/module"
-	"github.com/devsolux/go-upgrade/internal/ui"
+	"github.com/devsolux/go-upgrade/v2/internal/module"
+	"github.com/devsolux/go-upgrade/v2/internal/ui"
 )
 
 const defaultPageSize = 10

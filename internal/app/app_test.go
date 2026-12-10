@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/devsolux/go-upgrade/internal/module"
+	"github.com/devsolux/go-upgrade/v2/internal/module"
 )
 
 func TestCompileIgnorePatterns(t *testing.T) {

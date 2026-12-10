@@ -10,11 +10,12 @@ go-upgrade checks for newer versions of direct dependencies and declared tools i
 
 Download a prebuilt binary for Linux, macOS, or Windows from [GitHub Releases](https://github.com/devsolux/go-upgrade/releases/latest). Extract the archive and place the executable in a directory on your `PATH`. Each release includes a `checksums.txt` file for verifying downloads.
 
-If you already use Go, install the latest published version from your terminal.
+To install a specific release from source, check out its tag and build it with Go.
 
 ```sh
-go install github.com/devsolux/go-upgrade@latest
-go-upgrade --version
+git clone --depth 1 --branch v2.0.0 https://github.com/devsolux/go-upgrade.git
+cd go-upgrade
+go install .
 ```
 
 `go install` places the binary in `GOBIN` when set, or in the `bin` directory under the first entry in `GOPATH`. Add that directory to your `PATH` if your shell cannot find `go-upgrade`. Every installation needs the `go` command on `PATH` to inspect and update modules.

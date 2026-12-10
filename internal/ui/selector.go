@@ -9,7 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/devsolux/go-upgrade/internal/module"
+	"github.com/devsolux/go-upgrade/v2/internal/module"
 )
 
 var ErrCanceled = errors.New("selection canceled")
