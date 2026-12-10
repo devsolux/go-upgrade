@@ -1,6 +1,6 @@
 # go-upgrade
 
-[![Go workflow](https://github.com/devsolux/go-upgrade/actions/workflows/go.yaml/badge.svg?branch=main)](https://github.com/devsolux/go-upgrade/actions/workflows/go.yaml)
+[![Release workflow](https://github.com/devsolux/go-upgrade/actions/workflows/go.yaml/badge.svg?branch=main)](https://github.com/devsolux/go-upgrade/actions/workflows/go.yaml)
 [![Latest release](https://img.shields.io/github/v/release/devsolux/go-upgrade)](https://github.com/devsolux/go-upgrade/releases/latest)
 [![MIT license](https://img.shields.io/github/license/devsolux/go-upgrade)](LICENSE)
 
@@ -66,7 +66,7 @@ go test ./...
 go vet ./...
 ```
 
-The [Go workflow](.github/workflows/go.yaml) tests and builds on Linux, macOS, and Windows. It also checks formatting and runs the race detector on Linux. Maintainers can publish a release by dispatching the workflow with an existing `vMAJOR.MINOR.PATCH` tag.
+Maintainers can publish a release by manually running the [release workflow](.github/workflows/go.yaml) with an existing `vMAJOR.MINOR.PATCH` tag.
 
 ## License
 
