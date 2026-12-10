@@ -1,9 +1,25 @@
-*.swp
-go-upgrade
+# Build and release output
+/go-upgrade
+/go-upgrade.exe
+/bin/
+/dist/
+/vendor/
 
-bin/
-dist/
+# Test and coverage output
+*.test
+*.test.exe
+/coverage.out
+/coverage.html
+
+# Local Go workspace
+/go.work
+/go.work.sum
+
+# Editor and system files
 .idea/
+.vscode/
 .direnv/
-vendor
+*.swp
+*.swo
 .DS_Store
+Thumbs.db

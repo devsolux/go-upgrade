@@ -1,113 +1,73 @@
 # go-upgrade
 
-[![Build Status](https://github.com/devsolux/go-upgrade/actions/workflows/go.yaml/badge.svg)](https://github.com/devsolux/go-upgrade/actions/workflows/go.yaml)
-[![License](https://img.shields.io/github/license/devsolux/go-upgrade)](/LICENSE)
-[![Release](https://img.shields.io/github/v/release/devsolux/go-upgrade.svg)](https://github.com/devsolux/go-upgrade/releases/latest)
+[![Go workflow](https://github.com/devsolux/go-upgrade/actions/workflows/go.yaml/badge.svg?branch=main)](https://github.com/devsolux/go-upgrade/actions/workflows/go.yaml)
+[![Latest release](https://img.shields.io/github/v/release/devsolux/go-upgrade)](https://github.com/devsolux/go-upgrade/releases/latest)
+[![MIT license](https://img.shields.io/github/license/devsolux/go-upgrade)](LICENSE)
 
-> Update outdated Go module dependencies interactively.
+go-upgrade checks for newer versions of direct dependencies and declared tools in Go modules. Review the available updates, select which ones to apply, or apply them in a script.
 
-go-upgrade scans a Go module, shows available upgrades, and lets you apply updates interactively. It preserves
-color-coded output to indicate update types and can run non-interactively for CI or scripted workflows.
+## Installation
 
-Downloads
+Download a prebuilt binary for Linux, macOS, or Windows from [GitHub Releases](https://github.com/devsolux/go-upgrade/releases/latest). Extract the archive and place the executable in a directory on your `PATH`. Each release includes a `checksums.txt` file for verifying downloads.
 
-- Prebuilt binaries for Windows, macOS and Linux are available on the releases page:
-  https://github.com/devsolux/go-upgrade/releases
+If you already use Go, install the latest published version from your terminal.
 
-Install (with Go)
-
-- With the Go toolchain and modules enabled:
-
-```bash
+```sh
 go install github.com/devsolux/go-upgrade@latest
-go-upgrade --help
+go-upgrade --version
 ```
 
-Quick check (no interactivity)
+`go install` places the binary in `GOBIN` when set, or in the `bin` directory under the first entry in `GOPATH`. Add that directory to your `PATH` if your shell cannot find `go-upgrade`. Every installation needs the `go` command on `PATH` to inspect and update modules.
 
-- To list available upgrades without entering the interactive UI:
+## Usage
 
-```bash
+Run these commands from a Go module or workspace.
+
+```sh
 go-upgrade --list
+go-upgrade
+go-upgrade --force
 ```
 
-Color legend
+- `--list` shows available updates without applying them.
+- Running `go-upgrade` opens the interactive picker. Use the arrow keys or `j` and `k` to move, Space to toggle an item, `a` to toggle all, Enter to confirm, or `q` or Esc to cancel.
+- `--force` applies all eligible updates without prompting. Go resolves the selected versions together and may also adjust indirect dependencies.
 
-- yellow — minor update
-- green — patch update
-- red — prerelease update
+The picker uses yellow for minor updates, green for patch updates, and red for prereleases. Go workspace members are processed individually. Dependencies with a `replace` directive in the member's `go.mod` are skipped.
 
-Global options
+### Options
 
-- Use these flags to control behavior (suitable for CI or local use):
+| Option | Description |
+| --- | --- |
+| `--list`, `-l` | Show available updates. |
+| `--force`, `-f` | Apply available updates without prompting. |
+| `--ignore REGEX`, `-i REGEX` | Skip module paths that match a regular expression. Repeat the flag for multiple patterns. |
+| `--hook EXECUTABLE` | Run an executable for each selected dependency after its module's updates succeed. |
+| `--pagesize N`, `-p N` | Set the number of items shown per page. Defaults to 10. |
+| `--verbose`, `-v` | Enable diagnostic logging. |
+| `--version` | Print version information. |
+| `--help`, `-h` | Show command help. |
 
-```text
-GLOBAL OPTIONS:
-   --pagesize value, -p value  Specify page size (default: 10)
-   --force, -f                 Force update all modules in non-interactive mode (default: false)
-   --list, -l                  List available module upgrades without interactivity (default: false)
-   --verbose, -v               Verbose mode (default: false)
-   --hook value                Hook to execute for each updated module
-   --ignore value, -i value    Ignore modules matching the given regular expression
-   --help, -h                  Show help (default: false)
-   --version                   Print the version (default: false)
+This example shows available updates while skipping the Go extended libraries.
+
+```sh
+go-upgrade --list --ignore '^golang\.org/x/'
 ```
 
-Notes
+Hooks run in the directory where Go applies the update. They receive the dependency's module path, its previous version, and its selected version, in that order. Version arguments omit the leading `v`.
 
-- Use --force for automated updates in CI.
-- Use --ignore to skip modules that should not be upgraded.
-- Hooks allow custom scripts to run for each updated module.
-- Interactive selection keys: up/down or k/j to move, space to toggle, a to toggle all, enter to confirm, q or esc to cancel.
+## Development
 
-## Helpful (macOS)
+The current source requires Go 1.27.5 or later, as specified in [`go.mod`](go.mod). Run these commands from the repository root.
 
-### BINARY
-
-```bash
-curl -L -o go-upgrade_1.0.0_darwin_arm64.tar.gz https://github.com/devsolux/go-upgrade/releases/download/v1.0.0/go-upgrade_1.0.0_darwin_arm64.tar.gz
-tar -xzf go-upgrade_1.0.0_darwin_arm64.tar.gz
-cd go-upgrade_1.0.0_darwin_arm64
-sudo mv go-upgrade /usr/local/bin/go-upgrade
-chmod +x /usr/local/bin/go-upgrade
-
-which go-upgrade
-go-upgrade --help
+```sh
+go build ./...
+go test ./...
+go vet ./...
 ```
 
-### GOPATH
-
-```bash
-echo 'export GOPATH="${GOPATH:-$HOME/go}"' >> ~/.zshrc
-echo 'export PATH="$PATH:$GOPATH/bin"' >> ~/.zshrc
-exec $SHELL -l
-```
-
-### CLI
-
-```bash
-# List installed tool binaries
-ls -lh "$(go env GOPATH)/bin"
-
-# Remove installed tool binaries
-rm -rf "$(go env GOPATH)/bin"
-
-# Clear module and build caches
-go clean -modcache -cache -testcache -fuzzcache
-```
-
-### DOCTOR
-
-```bash
-which go
-go env GOROOT GOPATH GOBIN
-echo $PATH
-ls -1 "$(go env GOPATH)/bin" | sed -n '1,10p'
-
-which go-upgrade
-$(go env GOPATH)/bin/go-upgrade --list
-```
+The [Go workflow](.github/workflows/go.yaml) tests and builds on Linux, macOS, and Windows. It also checks formatting and runs the race detector on Linux. Maintainers can publish a release by dispatching the workflow with an existing `vMAJOR.MINOR.PATCH` tag.
 
 ## License
 
-This project is licensed under the terms described in the [LICENSE](LICENSE) file.
+[MIT](LICENSE)

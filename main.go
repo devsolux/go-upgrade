@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime/debug"
 	"strings"
 
@@ -26,14 +27,14 @@ var (
 
 type appRunner func(context.Context, *app.AppEnv) error
 
-func versionPrinter(cmd *cli.Command) {
+func printVersion(cmd *cli.Command) error {
 	root := cmd.Root()
 	version := root.Version
 	if commit != "" {
 		version = fmt.Sprintf("%s\ncommit: %s", version, commit)
 	}
 	if date != "" {
-		version = fmt.Sprintf("%s\nbuild at: %s", version, date)
+		version = fmt.Sprintf("%s\nbuilt at: %s", version, date)
 	}
 	if builtBy != "" {
 		version = fmt.Sprintf("%s\nbuilt by: %s", version, builtBy)
@@ -41,12 +42,13 @@ func versionPrinter(cmd *cli.Command) {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		version = fmt.Sprintf("%s\nmodule version: %s", version, info.Main.Version)
 	}
-	fmt.Fprintf(
+	_, err := fmt.Fprintf(
 		root.Writer,
 		"%s version %s\n",
 		root.Name,
 		version,
 	)
+	return err
 }
 
 func NewCommand(version string, out io.Writer, errOut io.Writer) *cli.Command {
@@ -63,20 +65,20 @@ func newCommand(version string, out io.Writer, errOut io.Writer, run appRunner) 
 		errOut = os.Stderr
 	}
 
-	cli.VersionFlag = &cli.BoolFlag{
-		Name:  "version",
-		Usage: "print the version",
-	}
-	cli.VersionPrinter = versionPrinter
-
 	return &cli.Command{
-		Name:      "go-upgrade",
-		Usage:     "Update outdated Go dependencies interactively",
-		Version:   version,
-		Reader:    os.Stdin,
-		Writer:    out,
-		ErrWriter: errOut,
+		Name:                      "go-upgrade",
+		Usage:                     "Update outdated Go dependencies interactively",
+		Version:                   version,
+		HideVersion:               true,
+		DisableSliceFlagSeparator: true,
+		Reader:                    os.Stdin,
+		Writer:                    out,
+		ErrWriter:                 errOut,
 		Flags: []cli.Flag{
+			&cli.BoolFlag{
+				Name:  "version",
+				Usage: "Print the version",
+			},
 			&cli.IntFlag{
 				Name:    "pagesize",
 				Aliases: []string{"p"},
@@ -112,6 +114,9 @@ func newCommand(version string, out io.Writer, errOut io.Writer, run appRunner) 
 			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.Bool("version") {
+				return printVersion(cmd)
+			}
 			root := cmd.Root()
 			env := &app.AppEnv{
 				Verbose:  cmd.Bool("verbose"),
@@ -135,7 +140,9 @@ func main() {
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 	cmd := NewCommand(version, os.Stdout, os.Stderr)
 
-	err := cmd.Run(context.Background(), os.Args)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	err := cmd.Run(ctx, os.Args)
+	stop()
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {

@@ -63,12 +63,8 @@ upgrade-patch: ## Patch-only updates and tidy
 	@go get -u=patch ./...
 	@go mod tidy
 
-upgrade-toolchain:
-	# Set the module’s language version (major.minor only)
-	@go mod edit -go=1.26
-	# Pin exact toolchain (requires Go 1.21+)
-	@go mod edit -toolchain=go1.26.4
-	# Normalize dependencies
+upgrade-toolchain: ## Update the minimum Go version to the latest stable release
+	@go get go@latest
 	@go mod tidy
 
 tools: ## Install helper tools needed by some targets

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,8 +27,8 @@ import (
 const defaultPageSize = 10
 
 type CommandRunner interface {
-	Output(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
-	CombinedOutput(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
+	Output(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error)
+	CombinedOutput(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error)
 }
 
 type SelectorFunc func(context.Context, []module.Module, int, io.Reader, io.Writer) ([]module.Module, error)
@@ -75,17 +77,21 @@ type AppEnv struct {
 
 type execRunner struct{}
 
-func (execRunner) Output(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+func (execRunner) Output(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = env
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), env...)
 	return cmd.Output()
 }
 
-func (execRunner) CombinedOutput(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+func (execRunner) CombinedOutput(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = env
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), env...)
 	return cmd.CombinedOutput()
 }
+
+var moduleEnv = []string{"GOWORK=off"}
 
 func (app *AppEnv) Run(ctx context.Context) error {
 	app.setDefaults()
@@ -95,34 +101,19 @@ func (app *AppEnv) Run(ctx context.Context) error {
 		return err
 	}
 
-	paths, gowork, err := app.modulePaths(ctx)
+	dirs, err := app.moduleDirs(ctx)
 	if err != nil {
 		return err
 	}
 
-	for _, path := range paths {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-
-		dir := path
-		if !filepath.IsAbs(path) {
-			dir = filepath.Join(filepath.Dir(gowork), path)
-		}
-
+	for _, dir := range dirs {
 		app.Logger.Debugf("using directory dir=%s", dir)
-		if err := os.Chdir(dir); err != nil {
-			return err
+		err := app.runModule(ctx, dir, ignorePatterns)
+		if errors.Is(err, ui.ErrCanceled) {
+			return nil
 		}
-
-		runErr := app.runCurrentModule(ctx, ignorePatterns)
-		restoreErr := os.Chdir(cwd)
-		if runErr != nil {
-			return runErr
-		}
-		if restoreErr != nil {
-			return restoreErr
+		if err != nil {
+			return fmt.Errorf("%s: %w", dir, err)
 		}
 	}
 
@@ -156,57 +147,46 @@ func (app *AppEnv) setDefaults() {
 	}
 }
 
-func (app *AppEnv) modulePaths(ctx context.Context) ([]string, string, error) {
-	gw, err := app.Runner.Output(ctx, nil, "go", "env", "GOWORK")
+func (app *AppEnv) moduleDirs(ctx context.Context) ([]string, error) {
+	gw, err := app.Runner.Output(ctx, "", nil, "go", "env", "GOWORK")
 	if err != nil {
-		return nil, "", err
+		return nil, fmt.Errorf("read Go workspace setting: %w", err)
 	}
 
 	gowork := strings.TrimSpace(string(gw))
 	if gowork == "" || gowork == "off" {
 		cwd, err := os.Getwd()
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		return []string{cwd}, gowork, nil
+		return []string{cwd}, nil
 	}
 
 	app.Logger.Debugf("workspace mode gowork=%s", gowork)
 	content, err := os.ReadFile(gowork)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	work, err := modfile.ParseWork("go.work", content, nil)
+	work, err := modfile.ParseWork(gowork, content, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 
-	paths := make([]string, 0, len(work.Use))
+	dirs := make([]string, 0, len(work.Use))
 	for _, use := range work.Use {
-		if use != nil {
-			paths = append(paths, use.Path)
+		dir := use.Path
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(filepath.Dir(gowork), dir)
 		}
+		dirs = append(dirs, dir)
 	}
-	return paths, gowork, nil
+	return dirs, nil
 }
 
-func (app *AppEnv) runCurrentModule(ctx context.Context, ignorePatterns []*regexp.Regexp) error {
-	modules, err := app.discoverModules(ctx, ignorePatterns)
+func (app *AppEnv) runModule(ctx context.Context, dir string, ignorePatterns []*regexp.Regexp) error {
+	modules, err := app.discoverModules(ctx, dir, ignorePatterns)
 	if err != nil {
 		return err
-	}
-
-	supported, err := app.toolsSupported(ctx)
-	if err != nil {
-		return err
-	}
-	app.Logger.Debugf("tool support supported=%t", supported)
-	if supported {
-		toolModules, err := app.discoverTools(ctx, ignorePatterns)
-		if err != nil {
-			return err
-		}
-		modules = append(modules, toolModules...)
 	}
 
 	if len(modules) == 0 {
@@ -219,155 +199,86 @@ func (app *AppEnv) runCurrentModule(ctx context.Context, ignorePatterns []*regex
 		return listModules(app.Out, modules)
 	case app.Force:
 		app.Logger.Debugf("updating all modules in non-interactive mode")
-		return app.update(ctx, modules)
+		return app.update(ctx, dir, modules)
 	default:
 		if !app.TerminalCheck(app.In, app.Out) {
 			return errors.New("interactive selection requires a terminal; use --list or --force for non-interactive runs")
 		}
 		selected, err := app.Selector(ctx, modules, app.PageSize, app.In, app.Out)
-		if errors.Is(err, ui.ErrCanceled) {
-			return nil
-		}
 		if err != nil {
 			return err
 		}
-		return app.update(ctx, selected)
+		return app.update(ctx, dir, selected)
 	}
 }
 
-func (app *AppEnv) discoverModules(ctx context.Context, ignorePatterns []*regexp.Regexp) ([]module.Module, error) {
+func (app *AppEnv) discoverModules(ctx context.Context, dir string, ignorePatterns []*regexp.Regexp) ([]module.Module, error) {
 	s, err := newSpinner(app.ErrOut, " Discovering modules...")
 	if err != nil {
 		return nil, err
 	}
 	s.Start()
+	defer stopSpinner(app.ErrOut, s)
 
-	args := []string{
-		"list",
-		"-u",
-		"-mod=readonly",
-		"-f",
-		"'{{if (and (not (or .Main .Indirect)) .Update)}}{{.Path}}: {{.Version}} -> {{.Update.Version}}{{end}}'",
-		"-m",
-		"all",
-	}
-
-	list, err := app.Runner.Output(ctx, goWorkOffEnv(), "go", args...)
-	stopSpinner(app.ErrOut, s)
+	list, err := app.Runner.Output(ctx, dir, moduleEnv, "go", "list", "-m", "-u", "-json", "-mod=readonly", "all")
 	if err != nil {
-		return nil, fmt.Errorf("error running go command to discover modules: %w", err)
+		return nil, fmt.Errorf("list module updates: %w", err)
 	}
 
-	split := strings.Split(string(list), "\n")
-	modules := []module.Module{}
-	re := regexp.MustCompile(`'(.+): (.+) -> (.+)'`)
-	for _, x := range split {
-		if x == "''" || x == "" {
+	type listedModule struct {
+		Path, Version, GoMod string
+		Main, Indirect       bool
+		Replace              *struct{}
+		Update               *struct{ Version string }
+	}
+	var mainGoMod string
+	var candidates []listedModule
+	hasIndirect := false
+	decoder := json.NewDecoder(bytes.NewReader(list))
+	for {
+		var mod listedModule
+		err := decoder.Decode(&mod)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode module list: %w", err)
+		}
+		if mod.Main {
+			mainGoMod = mod.GoMod
 			continue
 		}
-
-		matched := re.FindStringSubmatch(x)
-		if len(matched) < 4 {
-			return nil, fmt.Errorf("couldn't parse module %s", x)
-		}
-		name, from, to := matched[1], matched[2], matched[3]
-		app.Logger.Debugf("found module name=%s from=%s to=%s", name, from, to)
-		if shouldIgnore(name, from, to, ignorePatterns) {
-			app.Logger.Debugf("ignored module name=%s from=%s to=%s", name, from, to)
+		if mod.Replace != nil || mod.Update == nil || shouldIgnore(mod.Path, ignorePatterns) {
 			continue
 		}
+		candidates = append(candidates, mod)
+		hasIndirect = hasIndirect || mod.Indirect
+	}
 
-		fromVersion, err := semver.NewVersion(from)
+	var tools map[string]bool
+	if hasIndirect {
+		tools, err = app.toolModules(ctx, dir, mainGoMod)
 		if err != nil {
 			return nil, err
 		}
-		toVersion, err := semver.NewVersion(to)
-		if err != nil {
-			return nil, err
-		}
-		modules = append(modules, module.Module{
-			Name: name,
-			From: fromVersion,
-			To:   toVersion,
-		})
-	}
-	return modules, nil
-}
-
-func (app *AppEnv) discoverTools(ctx context.Context, ignorePatterns []*regexp.Regexp) ([]module.Module, error) {
-	s, err := newSpinner(app.ErrOut, " Discovering tool modules...")
-	if err != nil {
-		return nil, err
-	}
-	s.Start()
-
-	toolsArgs := []string{
-		"list",
-		"-f",
-		"{{if .Module}}{{.Module.Path}} {{.Module.Version}}{{end}}",
-		"tool",
-	}
-	toolsOutput, err := app.Runner.Output(ctx, goWorkOffEnv(), "go", toolsArgs...)
-	stopSpinner(app.ErrOut, s)
-
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && strings.Contains(string(exitErr.Stderr), "matched no packages") {
-			return []module.Module{}, nil
-		}
-		return nil, fmt.Errorf("error listing tools: %w", err)
 	}
 
 	var modules []module.Module
-	tools := strings.Split(strings.TrimSpace(string(toolsOutput)), "\n")
-	for _, tool := range tools {
-		if tool == "" {
+	for _, mod := range candidates {
+		if mod.Indirect && !tools[mod.Path] {
 			continue
 		}
-
-		parts := strings.Fields(tool)
-		if len(parts) == 1 {
-			continue
-		}
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid tool format: %s", tool)
-		}
-		toolPath, currentVersion := parts[0], parts[1]
-
-		updateArgs := []string{
-			"list",
-			"-m",
-			"-f",
-			"{{if .Update}}{{.Update.Version}}{{end}}",
-			"-u",
-			toolPath,
-		}
-		updateOutput, err := app.Runner.Output(ctx, goWorkOffEnv(), "go", updateArgs...)
+		fromVersion, err := semver.NewVersion(mod.Version)
 		if err != nil {
-			app.Logger.Debugf("tool update check failed tool=%s error=%v", toolPath, err)
-			continue
+			return nil, fmt.Errorf("parse %s version %q: %w", mod.Path, mod.Version, err)
 		}
-
-		newVersion := strings.TrimSpace(string(updateOutput))
-		if newVersion == "" || newVersion == currentVersion {
-			continue
-		}
-
-		fromVersion, err := semver.NewVersion(currentVersion)
+		toVersion, err := semver.NewVersion(mod.Update.Version)
 		if err != nil {
-			return nil, fmt.Errorf("invalid tool version: %s -> %s: %w", toolPath, currentVersion, err)
+			return nil, fmt.Errorf("parse %s update %q: %w", mod.Path, mod.Update.Version, err)
 		}
-		toVersion, err := semver.NewVersion(newVersion)
-		if err != nil {
-			return nil, fmt.Errorf("invalid tool update version: %s -> %s: %w", toolPath, newVersion, err)
-		}
-		app.Logger.Debugf("found tool module update tool=%s from=%s to=%s", toolPath, currentVersion, newVersion)
-		if shouldIgnore(toolPath, currentVersion, newVersion, ignorePatterns) {
-			app.Logger.Debugf("ignored tool module tool=%s from=%s to=%s", toolPath, currentVersion, newVersion)
-			continue
-		}
+		app.Logger.Debugf("found module name=%s from=%s to=%s", mod.Path, mod.Version, mod.Update.Version)
 		modules = append(modules, module.Module{
-			Name: toolPath,
+			Name: mod.Path,
 			From: fromVersion,
 			To:   toVersion,
 		})
@@ -376,25 +287,29 @@ func (app *AppEnv) discoverTools(ctx context.Context, ignorePatterns []*regexp.R
 	return modules, nil
 }
 
-func (app *AppEnv) toolsSupported(ctx context.Context) (bool, error) {
-	gv, err := app.Runner.Output(ctx, nil, "go", "version")
+func (app *AppEnv) toolModules(ctx context.Context, dir, goMod string) (map[string]bool, error) {
+	data, err := os.ReadFile(goMod)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-
-	version := strings.TrimSpace(string(gv))
-	re := regexp.MustCompile(`go version go([\d\.]+)(rc.+)?`)
-	matched := re.FindStringSubmatch(version)
-	if len(matched) < 2 {
-		return false, fmt.Errorf("couldn't parse go version %s", version)
-	}
-
-	goVersion, err := semver.NewVersion(matched[1])
+	file, err := modfile.Parse(goMod, data, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	app.Logger.Debugf("go version major=%d minor=%d", goVersion.Major(), goVersion.Minor())
-	return goVersion.Major() > 1 || (goVersion.Major() == 1 && goVersion.Minor() >= 24), nil
+	if len(file.Tool) == 0 {
+		return nil, nil
+	}
+	out, err := app.Runner.Output(ctx, dir, moduleEnv, "go", "list", "-find", "-mod=readonly",
+		"-f", "{{with .Module}}{{.Path}}{{end}}", "tool")
+	if err != nil {
+		return nil, fmt.Errorf("list tool modules: %w", err)
+	}
+	paths := strings.Fields(string(out))
+	tools := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		tools[path] = true
+	}
+	return tools, nil
 }
 
 func compileIgnorePatterns(ignoreNames []string) ([]*regexp.Regexp, error) {
@@ -409,7 +324,7 @@ func compileIgnorePatterns(ignoreNames []string) ([]*regexp.Regexp, error) {
 	return patterns, nil
 }
 
-func shouldIgnore(name, _, _ string, ignorePatterns []*regexp.Regexp) bool {
+func shouldIgnore(name string, ignorePatterns []*regexp.Regexp) bool {
 	for _, pattern := range ignorePatterns {
 		if pattern.MatchString(name) {
 			return true
@@ -434,30 +349,45 @@ func listModules(out io.Writer, modules []module.Module) error {
 	return nil
 }
 
-func (app *AppEnv) update(ctx context.Context, modules []module.Module) error {
-	for _, x := range modules {
-		if _, err := fmt.Fprintf(app.Out, "Updating %s to version %s...\n", x.FormatName(len(x.Name)), x.FormatTo()); err != nil {
+func (app *AppEnv) update(ctx context.Context, dir string, modules []module.Module) error {
+	if len(modules) == 0 {
+		return nil
+	}
+
+	args := make([]string, 1, len(modules)+1)
+	args[0] = "get"
+	for _, mod := range modules {
+		if _, err := fmt.Fprintf(app.Out, "Updating %s to version %s...\n", mod.FormatName(len(mod.Name)), mod.FormatTo()); err != nil {
 			return err
 		}
-		out, err := app.Runner.CombinedOutput(ctx, nil, "go", "get", "-d", x.Name)
-		if err != nil {
-			return fmt.Errorf("error updating module %s: %w: %s", x.Name, err, strings.TrimSpace(string(out)))
-		}
-		if app.Hook == "" {
-			continue
-		}
+		args = append(args, mod.Name+"@"+mod.To.Original())
+	}
+	// Resolve all selected versions together so one update cannot undo another.
+	out, err := app.Runner.CombinedOutput(ctx, dir, moduleEnv, "go", args...)
+	if err != nil {
+		return fmt.Errorf("apply module updates: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if app.Hook == "" {
+		return nil
+	}
 
-		out, err = app.Runner.CombinedOutput(ctx, nil, app.Hook, x.Name, x.From.String(), x.To.String())
+	var hookErr error
+	for _, mod := range modules {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(hookErr, err)
+		}
+		out, err := app.Runner.CombinedOutput(ctx, dir, nil, app.Hook, mod.Name, mod.From.String(), mod.To.String())
 		if err != nil {
-			return fmt.Errorf("error executing hook %q for module %s: %w: %s", app.Hook, x.Name, err, strings.TrimSpace(string(out)))
+			hookErr = errors.Join(hookErr, fmt.Errorf("execute hook %q for %s: %w: %s", app.Hook, mod.Name, err, strings.TrimSpace(string(out))))
+			continue
 		}
 		if len(out) > 0 {
 			if _, err := app.ErrOut.Write(out); err != nil {
-				return err
+				hookErr = errors.Join(hookErr, err)
 			}
 		}
 	}
-	return nil
+	return hookErr
 }
 
 func newSpinner(out io.Writer, suffix string) (*spinner.Spinner, error) {
@@ -482,19 +412,8 @@ func stopSpinner(out io.Writer, s *spinner.Spinner) {
 	fmt.Fprintf(out, "\r%s\r", strings.Repeat(" ", len(s.Suffix)+1))
 }
 
-func goWorkOffEnv() []string {
-	return append(os.Environ(), "GOWORK=off")
-}
-
 func isInteractiveTerminal(in io.Reader, out io.Writer) bool {
 	inFile, inOK := in.(interface{ Fd() uintptr })
 	outFile, outOK := out.(interface{ Fd() uintptr })
 	return inOK && outOK && term.IsTerminal(int(inFile.Fd())) && term.IsTerminal(int(outFile.Fd()))
-}
-
-func max(x, y int) int {
-	if x > y {
-		return x
-	}
-	return y
 }

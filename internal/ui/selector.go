@@ -25,12 +25,9 @@ type SelectorModel struct {
 }
 
 func NewSelectorModel(modules []module.Module, pageSize int) SelectorModel {
-	if pageSize <= 0 {
-		pageSize = 1
-	}
 	return SelectorModel{
 		modules:  modules,
-		pageSize: pageSize,
+		pageSize: min(max(1, pageSize), max(1, len(modules))),
 		selected: make(map[int]bool),
 	}
 }
@@ -56,7 +53,7 @@ func SelectUpdates(ctx context.Context, modules []module.Module, pageSize int, i
 	if !ok {
 		return nil, fmt.Errorf("unexpected selector model type %T", finalModel)
 	}
-	if selectedModel.canceled {
+	if !selectedModel.Confirmed() {
 		return nil, ErrCanceled
 	}
 	return selectedModel.SelectedModules(), nil
@@ -106,6 +103,8 @@ func (m SelectorModel) View() tea.View {
 	fmt.Fprintln(&b)
 
 	end := min(len(m.modules), m.offset+m.pageSize)
+	nameWidth := maxNameLen(m.modules)
+	versionWidth := maxFromLen(m.modules)
 	for i := m.offset; i < end; i++ {
 		cursor := " "
 		if i == m.cursor {
@@ -118,7 +117,7 @@ func (m SelectorModel) View() tea.View {
 		}
 
 		mod := m.modules[i]
-		fmt.Fprintf(&b, "%s [%s] %s %s -> %s\n", cursor, checked, mod.FormatName(maxNameLen(m.modules)), mod.FormatFrom(maxFromLen(m.modules)), mod.FormatTo())
+		fmt.Fprintf(&b, "%s [%s] %s %s -> %s\n", cursor, checked, mod.FormatName(nameWidth), mod.FormatFrom(versionWidth), mod.FormatTo())
 	}
 
 	if len(m.modules) > m.pageSize {
@@ -212,9 +211,6 @@ func (m *SelectorModel) toggleAll() {
 }
 
 func (m *SelectorModel) ensureVisible() {
-	if m.pageSize <= 0 {
-		m.pageSize = 1
-	}
 	if m.cursor < m.offset {
 		m.offset = m.cursor
 	}

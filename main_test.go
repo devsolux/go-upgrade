@@ -27,6 +27,7 @@ func TestCommandParsesDocumentedFlags(t *testing.T) {
 		"--hook", "hook-command",
 		"--ignore", "^github\\.com/acme/",
 		"--ignore", "^golang\\.org/x/",
+		"--ignore", "a{1,2}",
 	})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
@@ -43,7 +44,7 @@ func TestCommandParsesDocumentedFlags(t *testing.T) {
 	if captured.Hook != "hook-command" {
 		t.Fatalf("Hook = %q, want hook-command", captured.Hook)
 	}
-	wantIgnore := []string{`^github\.com/acme/`, `^golang\.org/x/`}
+	wantIgnore := []string{`^github\.com/acme/`, `^golang\.org/x/`, "a{1,2}"}
 	if strings.Join(captured.Ignore, "\n") != strings.Join(wantIgnore, "\n") {
 		t.Fatalf("Ignore = %#v, want %#v", captured.Ignore, wantIgnore)
 	}
